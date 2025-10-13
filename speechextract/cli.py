@@ -23,36 +23,46 @@ from .utils import validate_video_source, validate_image_file
               help='Frame sampling interval in seconds')
 @click.option('--api-key', type=str, default=None,
               help='API key for the chosen provider (or set via environment)')
+@click.option('--checkpoint-file', type=click.Path(), default=None,
+              help='Custom checkpoint file path (default: .speechextract_checkpoint.pkl)')
 @click.version_option(version='1.0.0')
 def main(video_source: str, speaker_image: str, provider: str, min_duration: int,
          confidence: float, output_dir: Optional[str], interval: float,
-         api_key: Optional[str]):
+         api_key: Optional[str], checkpoint_file: Optional[str]):
     """Extract video segments containing a specific speaker using AI vision models.
 
     VIDEO_SOURCE: YouTube URL or path to local MP4 file
     SPEAKER_IMAGE: Path to reference image of the target speaker
     """
     try:
-        # Validate inputs
-        if not validate_video_source(video_source):
-            click.echo("Error: Invalid video source. Must be a YouTube URL or existing MP4 file.", err=True)
-            sys.exit(1)
+        # Set default checkpoint file if not provided
+        if checkpoint_file is None:
+            checkpoint_file = str(Path.cwd() / ".speechextract_checkpoint.pkl")
 
-        if not validate_image_file(speaker_image):
-            click.echo("Error: Invalid speaker image. Must be a valid image file.", err=True)
-            sys.exit(1)
+        # Check if checkpoint exists
+        checkpoint_exists = Path(checkpoint_file).exists()
 
-        if not (0.0 <= confidence <= 1.0):
-            click.echo("Error: Confidence must be between 0.0 and 1.0.", err=True)
-            sys.exit(1)
+        # Validate inputs (skip if resuming from checkpoint)
+        if not checkpoint_exists:
+            if not validate_video_source(video_source):
+                click.echo("Error: Invalid video source. Must be a YouTube URL or existing MP4 file.", err=True)
+                sys.exit(1)
 
-        if min_duration < 1:
-            click.echo("Error: Minimum duration must be at least 1 second.", err=True)
-            sys.exit(1)
+            if not validate_image_file(speaker_image):
+                click.echo("Error: Invalid speaker image. Must be a valid image file.", err=True)
+                sys.exit(1)
 
-        if interval <= 0:
-            click.echo("Error: Frame sampling interval must be greater than 0.", err=True)
-            sys.exit(1)
+            if not (0.0 <= confidence <= 1.0):
+                click.echo("Error: Confidence must be between 0.0 and 1.0.", err=True)
+                sys.exit(1)
+
+            if min_duration < 1:
+                click.echo("Error: Minimum duration must be at least 1 second.", err=True)
+                sys.exit(1)
+
+            if interval <= 0:
+                click.echo("Error: Frame sampling interval must be greater than 0.", err=True)
+                sys.exit(1)
 
         # Set output directory
         if output_dir is None:
@@ -63,21 +73,25 @@ def main(video_source: str, speaker_image: str, provider: str, min_duration: int
         # Create output directory if it doesn't exist
         output_dir.mkdir(parents=True, exist_ok=True)
 
-        # Initialize extractor
+        # Initialize extractor with checkpoint support
         extractor = SpeechExtractor(
             provider=provider,
             api_key=api_key,
             min_duration=min_duration,
             confidence_threshold=confidence,
             frame_interval=interval,
-            output_dir=output_dir
+            output_dir=output_dir,
+            checkpoint_file=checkpoint_file
         )
 
         # Run extraction
-        click.echo(f"Starting speech extraction with {provider} provider...")
-        click.echo(f"Video source: {video_source}")
-        click.echo(f"Speaker image: {speaker_image}")
-        click.echo(f"Min duration: {min_duration}s, Confidence: {confidence}")
+        if checkpoint_exists:
+            click.echo("🔄 Checkpoint detected - automatically resuming from last saved position...")
+        else:
+            click.echo(f"Starting speech extraction with {provider} provider...")
+            click.echo(f"Video source: {video_source}")
+            click.echo(f"Speaker image: {speaker_image}")
+            click.echo(f"Min duration: {min_duration}s, Confidence: {confidence}")
 
         segments = extractor.extract_segments(video_source, speaker_image)
 

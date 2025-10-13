@@ -43,6 +43,19 @@ The segment grouping logic in `core.py:_group_detections_into_segments()`:
 - Calculates average confidence per segment
 - Adds 1-second buffer before/after each segment during extraction
 
+### Checkpoint & Resume System
+
+The tool automatically saves progress and can resume from interruptions:
+- **Auto-checkpoint**: Saves progress every 10 frames to `.speechextract_checkpoint.pkl`
+- **Auto-resume**: Automatically detects and resumes from checkpoint on next run
+- **Checkpoint data**: Includes video path, frames, detections, and last processed index
+- **Triggers**: Saves checkpoint on:
+  - Every 10 frames during analysis
+  - User interruption (Ctrl+C)
+  - API errors (quota/billing issues)
+- **Cleanup**: Checkpoint deleted automatically on successful completion
+- **Custom checkpoint file**: Use `--checkpoint-file` option to specify custom path
+
 ## Development Commands
 
 ### Setup
@@ -132,6 +145,9 @@ All temporary files (downloaded videos, extracted frames) stored in `VideoProces
 - Frame analysis errors are caught and logged but don't stop the pipeline
 - Video processing errors raise exceptions that propagate to CLI
 - CLI wraps everything in try/except and exits with status code 1 on error
+- **API errors**: Detects quota/billing/rate-limit errors and saves checkpoint before exiting
+  - Keywords checked: 'insufficient', 'quota', 'rate limit', 'billing', 'credit'
+  - Allows user to fix issue and resume automatically
 
 ### Progress Indication
 - Uses tqdm for progress bars on frame extraction and segment extraction

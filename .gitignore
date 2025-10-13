@@ -134,6 +134,9 @@ cython_debug/
 # SpeechExtract specific
 output/
 temp/
+.speechextract_checkpoint.pkl
+
+# Video files
 *.mp4
 *.avi
 *.mkv
@@ -141,12 +144,29 @@ temp/
 *.wmv
 *.flv
 *.webm
+*.m4v
+*.3gp
+*.mpg
+*.mpeg
+
+# Image files
 *.jpg
 *.jpeg
 *.png
 *.gif
 *.bmp
 *.webp
+*.tiff
+*.tif
+*.svg
+*.ico
+
+# Windows zone identifier files
+*:Zone.Identifier
+
+# Dropbox attributes
+*.dropbox.attrs
+*:com.dropbox.attrs
 
 # Test files
 test_videos/

@@ -1,5 +1,6 @@
 import json
 import os
+import pickle
 from datetime import datetime
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
@@ -19,7 +20,8 @@ class SpeechExtractor:
                  min_duration: int = 15,
                  confidence_threshold: float = 0.8,
                  frame_interval: float = 1.0,
-                 output_dir: Optional[Path] = None):
+                 output_dir: Optional[Path] = None,
+                 checkpoint_file: Optional[str] = None):
         """
         Initialize SpeechExtractor.
 
@@ -30,16 +32,66 @@ class SpeechExtractor:
             confidence_threshold: Minimum confidence for face matches
             frame_interval: Interval between extracted frames in seconds
             output_dir: Directory to save extracted segments
+            checkpoint_file: Path to checkpoint file for resuming interrupted sessions
         """
         self.provider = provider
         self.min_duration = min_duration
         self.confidence_threshold = confidence_threshold
         self.frame_interval = frame_interval
         self.output_dir = output_dir or Path.cwd()
+        self.checkpoint_file = checkpoint_file
 
         # Initialize services
         self.vision_service = get_vision_service(provider, api_key)
         self.video_processor = VideoProcessor()
+
+    def _save_checkpoint(self, checkpoint_data: Dict):
+        """Save checkpoint data to file."""
+        if not self.checkpoint_file:
+            return
+
+        try:
+            checkpoint_path = Path(self.checkpoint_file)
+            checkpoint_path.parent.mkdir(parents=True, exist_ok=True)
+
+            with open(checkpoint_path, 'wb') as f:
+                pickle.dump(checkpoint_data, f)
+
+            print(f"💾 Checkpoint saved: {checkpoint_path}")
+        except Exception as e:
+            print(f"⚠️  Failed to save checkpoint: {e}")
+
+    def _load_checkpoint(self) -> Optional[Dict]:
+        """Load checkpoint data from file."""
+        if not self.checkpoint_file:
+            return None
+
+        checkpoint_path = Path(self.checkpoint_file)
+        if not checkpoint_path.exists():
+            return None
+
+        try:
+            with open(checkpoint_path, 'rb') as f:
+                checkpoint_data = pickle.load(f)
+
+            print(f"📂 Loaded checkpoint from: {checkpoint_path}")
+            return checkpoint_data
+        except Exception as e:
+            print(f"⚠️  Failed to load checkpoint: {e}")
+            return None
+
+    def _delete_checkpoint(self):
+        """Delete checkpoint file after successful completion."""
+        if not self.checkpoint_file:
+            return
+
+        checkpoint_path = Path(self.checkpoint_file)
+        if checkpoint_path.exists():
+            try:
+                checkpoint_path.unlink()
+                print(f"🗑️  Checkpoint deleted: {checkpoint_path}")
+            except Exception as e:
+                print(f"⚠️  Failed to delete checkpoint: {e}")
 
     def extract_segments(self, video_source: str, speaker_image: str) -> List[Dict]:
         """Extract segments containing the target speaker.
@@ -52,30 +104,45 @@ class SpeechExtractor:
             List of segment information dictionaries
         """
         try:
-            # Step 1: Prepare video file
-            print("📹 Preparing video...")
-            if self.video_processor.is_youtube_url(video_source):
-                print("🔄 Downloading video from YouTube...")
-                video_path = self.video_processor.download_youtube_video(video_source)
-                video_name = Path(video_path).stem
+            # Try to load checkpoint
+            checkpoint = self._load_checkpoint()
+
+            if checkpoint:
+                print("🔄 Resuming from checkpoint...")
+                video_path = checkpoint['video_path']
+                video_name = checkpoint['video_name']
+                frames = checkpoint['frames']
+                detections = checkpoint['detections']
+                last_processed_index = checkpoint['last_processed_index']
+                print(f"✅ Resuming analysis from frame {last_processed_index + 1}/{len(frames)}")
             else:
-                if not self.video_processor.validate_video_file(video_source):
-                    raise ValueError(f"Invalid video file: {video_source}")
-                video_path = video_source
-                video_name = Path(video_source).stem
+                # Step 1: Prepare video file
+                print("📹 Preparing video...")
+                if self.video_processor.is_youtube_url(video_source):
+                    print("🔄 Downloading video from YouTube...")
+                    video_path = self.video_processor.download_youtube_video(video_source)
+                    video_name = Path(video_path).stem
+                else:
+                    if not self.video_processor.validate_video_file(video_source):
+                        raise ValueError(f"Invalid video file: {video_source}")
+                    video_path = video_source
+                    video_name = Path(video_source).stem
 
-            print(f"✅ Video ready: {video_name}")
+                print(f"✅ Video ready: {video_name}")
 
-            # Step 2: Extract frames
-            print("🎬 Extracting frames...")
-            frames = self.video_processor.extract_frames(video_path, self.frame_interval)
-            print(f"✅ Extracted {len(frames)} frames")
+                # Step 2: Extract frames
+                print("🎬 Extracting frames...")
+                frames = self.video_processor.extract_frames(video_path, self.frame_interval)
+                print(f"✅ Extracted {len(frames)} frames")
+
+                detections = []
+                last_processed_index = -1
 
             # Step 3: Analyze frames for speaker detection
             print("🔍 Analyzing frames for speaker detection...")
-            detections = []
 
-            for timestamp, frame_path in tqdm(frames, desc="Analyzing frames"):
+            frames_to_process = frames[last_processed_index + 1:]
+            for i, (timestamp, frame_path) in enumerate(tqdm(frames_to_process, desc="Analyzing frames", initial=last_processed_index + 1, total=len(frames)), start=last_processed_index + 1):
                 try:
                     is_match, confidence = self.vision_service.compare_faces(speaker_image, frame_path)
 
@@ -87,9 +154,55 @@ class SpeechExtractor:
                         })
                         print(f"✅ Speaker detected at {timestamp:.1f}s (confidence: {confidence:.2f})")
 
+                    # Save checkpoint every 10 frames
+                    if (i + 1) % 10 == 0:
+                        checkpoint_data = {
+                            'video_path': video_path,
+                            'video_name': video_name,
+                            'frames': frames,
+                            'detections': detections,
+                            'last_processed_index': i,
+                            'video_source': video_source,
+                            'speaker_image': speaker_image
+                        }
+                        self._save_checkpoint(checkpoint_data)
+
+                except KeyboardInterrupt:
+                    print("\n⏸️  Analysis paused by user.")
+                    checkpoint_data = {
+                        'video_path': video_path,
+                        'video_name': video_name,
+                        'frames': frames,
+                        'detections': detections,
+                        'last_processed_index': i - 1,
+                        'video_source': video_source,
+                        'speaker_image': speaker_image
+                    }
+                    self._save_checkpoint(checkpoint_data)
+                    print(f"💾 Progress saved. Run with --resume to continue from frame {i}/{len(frames)}")
+                    raise
+
                 except Exception as e:
-                    print(f"⚠️  Error analyzing frame at {timestamp:.1f}s: {e}")
-                    continue
+                    error_msg = str(e).lower()
+                    # Check for common API errors
+                    if any(keyword in error_msg for keyword in ['insufficient', 'quota', 'rate limit', 'billing', 'credit']):
+                        print(f"\n⏸️  API Error: {e}")
+                        print("💡 This appears to be an API quota/billing issue.")
+                        checkpoint_data = {
+                            'video_path': video_path,
+                            'video_name': video_name,
+                            'frames': frames,
+                            'detections': detections,
+                            'last_processed_index': i - 1,
+                            'video_source': video_source,
+                            'speaker_image': speaker_image
+                        }
+                        self._save_checkpoint(checkpoint_data)
+                        print(f"💾 Progress saved. Fix the issue and run with --resume to continue from frame {i}/{len(frames)}")
+                        raise
+                    else:
+                        print(f"⚠️  Error analyzing frame at {timestamp:.1f}s: {e}")
+                        continue
 
             print(f"✅ Found {len(detections)} positive detections")
 
@@ -112,11 +225,19 @@ class SpeechExtractor:
                 # Step 7: Save detection report
                 self._save_detection_report(video_name, speaker_image, extracted_segments, detections)
 
+                # Delete checkpoint on successful completion
+                self._delete_checkpoint()
+
                 return extracted_segments
             else:
                 print("❌ No segments found matching criteria")
+                # Delete checkpoint even if no segments found (completed successfully)
+                self._delete_checkpoint()
                 return []
 
+        except KeyboardInterrupt:
+            # Re-raise to let the outer handler deal with it
+            raise
         except Exception as e:
             print(f"❌ Error during extraction: {e}")
             raise
