@@ -9,6 +9,7 @@ from tqdm import tqdm
 
 from .ai_services import get_vision_service
 from .video_processor import VideoProcessor
+from .pricing import calculate_cost_estimate, format_cost_estimate
 
 
 class SpeechExtractor:
@@ -93,7 +94,39 @@ class SpeechExtractor:
             except Exception as e:
                 print(f"⚠️  Failed to delete checkpoint: {e}")
 
-    def extract_segments(self, video_source: str, speaker_image: str) -> List[Dict]:
+    def get_cost_estimate(self, video_source: str) -> Dict:
+        """
+        Calculate cost estimate for processing a video.
+
+        Args:
+            video_source: YouTube URL or path to local video file
+
+        Returns:
+            Cost estimate dictionary
+        """
+        # Prepare video file
+        if self.video_processor.is_youtube_url(video_source):
+            video_path = self.video_processor.download_youtube_video(video_source)
+        else:
+            if not self.video_processor.validate_video_file(video_source):
+                raise ValueError(f"Invalid video file: {video_source}")
+            video_path = video_source
+
+        # Get video info to calculate number of frames
+        video_info = self.video_processor.get_video_info(video_path)
+        duration = video_info['duration']
+
+        # Calculate number of frames based on interval
+        num_frames = int(duration / self.frame_interval)
+
+        # Calculate cost estimate
+        estimate = calculate_cost_estimate(self.provider, num_frames)
+        estimate['video_duration'] = duration
+        estimate['frame_interval'] = self.frame_interval
+
+        return estimate
+
+    def extract_segments(self, video_source: str, speaker_image: str, show_cost_estimate: bool = False) -> List[Dict]:
         """Extract segments containing the target speaker.
 
         Args:

@@ -6,6 +6,7 @@ from typing import Optional
 
 from .core import SpeechExtractor
 from .utils import validate_video_source, validate_image_file
+from .pricing import format_cost_estimate
 
 
 @click.command()
@@ -25,10 +26,12 @@ from .utils import validate_video_source, validate_image_file
               help='API key for the chosen provider (or set via environment)')
 @click.option('--checkpoint-file', type=click.Path(), default=None,
               help='Custom checkpoint file path (default: .speechextract_checkpoint.pkl)')
+@click.option('--skip-cost-estimate', is_flag=True, default=False,
+              help='Skip cost estimate and confirmation prompt')
 @click.version_option(version='1.0.0')
 def main(video_source: str, speaker_image: str, provider: str, min_duration: int,
          confidence: float, output_dir: Optional[str], interval: float,
-         api_key: Optional[str], checkpoint_file: Optional[str]):
+         api_key: Optional[str], checkpoint_file: Optional[str], skip_cost_estimate: bool):
     """Extract video segments containing a specific speaker using AI vision models.
 
     VIDEO_SOURCE: YouTube URL or path to local MP4 file
@@ -83,6 +86,26 @@ def main(video_source: str, speaker_image: str, provider: str, min_duration: int
             output_dir=output_dir,
             checkpoint_file=checkpoint_file
         )
+
+        # Show cost estimate and get confirmation (skip if resuming from checkpoint)
+        if not checkpoint_exists and not skip_cost_estimate:
+            try:
+                click.echo("\n📊 Calculating cost estimate...")
+                estimate = extractor.get_cost_estimate(video_source)
+                click.echo("\n" + format_cost_estimate(estimate))
+                click.echo(f"\nVideo duration: {estimate['video_duration']:.1f} seconds")
+                click.echo(f"Frame interval: {estimate['frame_interval']:.1f} seconds")
+                click.echo("")
+
+                # Ask for confirmation
+                if not click.confirm("Do you want to proceed with the analysis?", default=True):
+                    click.echo("❌ Analysis cancelled by user.")
+                    sys.exit(0)
+
+                click.echo("")
+            except Exception as e:
+                click.echo(f"⚠️  Could not calculate cost estimate: {e}")
+                click.echo("Continuing without cost estimate...")
 
         # Run extraction
         if checkpoint_exists:

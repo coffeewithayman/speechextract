@@ -35,6 +35,12 @@ SpeechExtract is a Python CLI tool that extracts video segments containing a spe
 
 - **utils.py**: Utility functions for validation, file operations, and dependency checking
 
+- **pricing.py**: Cost estimation and pricing information for AI providers
+  - Pricing data updated: January 2025
+  - Calculates token usage and costs based on number of frames
+  - Provides cost estimates before starting analysis
+  - Includes links to current provider pricing pages
+
 ### Detection Algorithm
 
 The segment grouping logic in `core.py:_group_detections_into_segments()`:
@@ -55,6 +61,23 @@ The tool automatically saves progress and can resume from interruptions:
   - API errors (quota/billing issues)
 - **Cleanup**: Checkpoint deleted automatically on successful completion
 - **Custom checkpoint file**: Use `--checkpoint-file` option to specify custom path
+
+### Cost Estimation
+
+Before processing, the tool calculates and displays estimated API costs:
+- **Pre-analysis estimate**: Shows cost breakdown before starting (can skip with `--skip-cost-estimate`)
+- **Token calculation**: Estimates input/output tokens based on:
+  - Number of frames (video duration / frame interval)
+  - Provider-specific token costs per image
+  - Text prompt tokens
+- **Cost breakdown**: Displays:
+  - Total frames to process
+  - Input/output token counts
+  - Estimated costs (input, output, total, per-frame)
+  - Pricing last updated date (January 2025)
+  - Link to provider's current pricing page
+- **User confirmation**: Prompts user to confirm before proceeding
+- **Provider comparison**: pricing.py includes function to compare costs across all providers
 
 ## Development Commands
 
@@ -86,6 +109,9 @@ speechextract "https://www.youtube.com/watch?v=xyz" speaker.jpg
 
 # With specific provider and settings
 speechextract video.mp4 speaker.jpg --provider anthropic --min-duration 30 --confidence 0.9
+
+# Skip cost estimate prompt (for automation)
+speechextract video.mp4 speaker.jpg --skip-cost-estimate
 ```
 
 ## Environment Configuration
