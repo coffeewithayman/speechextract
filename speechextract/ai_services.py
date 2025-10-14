@@ -17,6 +17,7 @@ class AIVisionService(ABC):
 
     def __init__(self, api_key: Optional[str] = None):
         self.api_key = api_key
+        self._reference_cache = {}  # Cache for reference images
         self._setup_client()
 
     @abstractmethod
@@ -37,6 +38,12 @@ class AIVisionService(ABC):
         """Encode image to base64 string."""
         with open(image_path, "rb") as image_file:
             return base64.b64encode(image_file.read()).decode('utf-8')
+
+    def _encode_image_base64_cached(self, image_path: str) -> str:
+        """Encode image to base64 string with caching."""
+        if image_path not in self._reference_cache:
+            self._reference_cache[image_path] = self._encode_image_base64(image_path)
+        return self._reference_cache[image_path]
 
     def _get_image_mime_type(self, image_path: str) -> str:
         """Get MIME type of image."""
@@ -64,7 +71,7 @@ class OpenAIVisionService(AIVisionService):
     def compare_faces(self, reference_image: str, frame_image: str) -> Tuple[bool, float]:
         """Compare faces using OpenAI GPT-4 Vision."""
         try:
-            ref_b64 = self._encode_image_base64(reference_image)
+            ref_b64 = self._encode_image_base64_cached(reference_image)
             frame_b64 = self._encode_image_base64(frame_image)
 
             ref_mime = self._get_image_mime_type(reference_image)
@@ -128,6 +135,10 @@ class OpenAIVisionService(AIVisionService):
 class GoogleVisionService(AIVisionService):
     """Google Gemini Vision service for face comparison."""
 
+    def __init__(self, api_key: Optional[str] = None):
+        super().__init__(api_key)
+        self._pil_cache = {}  # Cache for PIL Image objects
+
     def _setup_client(self):
         api_key = self.api_key or os.getenv('GOOGLE_API_KEY')
         if not api_key:
@@ -136,10 +147,16 @@ class GoogleVisionService(AIVisionService):
         genai.configure(api_key=api_key)
         self.model = genai.GenerativeModel('gemini-1.5-flash')
 
+    def _get_pil_image_cached(self, image_path: str):
+        """Get PIL Image with caching."""
+        if image_path not in self._pil_cache:
+            self._pil_cache[image_path] = Image.open(image_path)
+        return self._pil_cache[image_path]
+
     def compare_faces(self, reference_image: str, frame_image: str) -> Tuple[bool, float]:
         """Compare faces using Google Gemini Vision."""
         try:
-            ref_image = Image.open(reference_image)
+            ref_image = self._get_pil_image_cached(reference_image)
             frame_image_obj = Image.open(frame_image)
 
             prompt = """Compare the faces in these two images. Determine if they show the same person.
@@ -185,7 +202,7 @@ class AnthropicVisionService(AIVisionService):
     def compare_faces(self, reference_image: str, frame_image: str) -> Tuple[bool, float]:
         """Compare faces using Anthropic Claude Vision."""
         try:
-            ref_b64 = self._encode_image_base64(reference_image)
+            ref_b64 = self._encode_image_base64_cached(reference_image)
             frame_b64 = self._encode_image_base64(frame_image)
 
             ref_mime = self._get_image_mime_type(reference_image)

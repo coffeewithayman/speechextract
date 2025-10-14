@@ -1,6 +1,7 @@
 import json
 import os
 import pickle
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
@@ -22,7 +23,8 @@ class SpeechExtractor:
                  confidence_threshold: float = 0.8,
                  frame_interval: float = 1.0,
                  output_dir: Optional[Path] = None,
-                 checkpoint_file: Optional[str] = None):
+                 checkpoint_file: Optional[str] = None,
+                 max_workers: int = 5):
         """
         Initialize SpeechExtractor.
 
@@ -34,6 +36,7 @@ class SpeechExtractor:
             frame_interval: Interval between extracted frames in seconds
             output_dir: Directory to save extracted segments
             checkpoint_file: Path to checkpoint file for resuming interrupted sessions
+            max_workers: Maximum number of parallel API workers (default: 5)
         """
         self.provider = provider
         self.min_duration = min_duration
@@ -41,6 +44,7 @@ class SpeechExtractor:
         self.frame_interval = frame_interval
         self.output_dir = output_dir or Path.cwd()
         self.checkpoint_file = checkpoint_file
+        self.max_workers = max_workers
 
         # Initialize services
         self.vision_service = get_vision_service(provider, api_key)
@@ -93,6 +97,126 @@ class SpeechExtractor:
                 print(f"🗑️  Checkpoint deleted: {checkpoint_path}")
             except Exception as e:
                 print(f"⚠️  Failed to delete checkpoint: {e}")
+
+    def _process_single_frame(self, frame_index: int, timestamp: float, frame_path: str, speaker_image: str) -> Optional[Dict]:
+        """
+        Process a single frame for speaker detection.
+
+        Returns:
+            Detection dict if speaker found, None otherwise
+        """
+        try:
+            is_match, confidence = self.vision_service.compare_faces(speaker_image, frame_path)
+
+            if is_match and confidence >= self.confidence_threshold:
+                return {
+                    'frame_index': frame_index,
+                    'timestamp': timestamp,
+                    'confidence': confidence,
+                    'frame_path': frame_path
+                }
+        except Exception as e:
+            error_msg = str(e).lower()
+            # Re-raise quota/billing errors
+            if any(keyword in error_msg for keyword in ['insufficient', 'quota', 'rate limit', 'billing', 'credit']):
+                raise
+            # Log other errors but continue
+            print(f"⚠️  Error analyzing frame at {timestamp:.1f}s: {e}")
+
+        return None
+
+    def _analyze_frames_parallel(self, frames_to_process, speaker_image, existing_detections,
+                                  video_path, video_name, all_frames, video_source, last_processed_index):
+        """
+        Analyze frames in parallel using ThreadPoolExecutor.
+
+        Returns:
+            Updated list of detections
+        """
+        detections = existing_detections.copy()
+        processed_count = 0
+        checkpoint_interval = 10
+
+        try:
+            with ThreadPoolExecutor(max_workers=self.max_workers) as executor:
+                # Submit all frames for processing
+                future_to_frame = {}
+                for i, (timestamp, frame_path) in enumerate(frames_to_process, start=last_processed_index + 1):
+                    future = executor.submit(
+                        self._process_single_frame,
+                        i,
+                        timestamp,
+                        frame_path,
+                        speaker_image
+                    )
+                    future_to_frame[future] = (i, timestamp, frame_path)
+
+                # Process results as they complete
+                with tqdm(total=len(frames_to_process), desc="Analyzing frames") as pbar:
+                    for future in as_completed(future_to_frame):
+                        frame_index, timestamp, frame_path = future_to_frame[future]
+
+                        try:
+                            detection = future.result()
+                            if detection:
+                                detections.append({
+                                    'timestamp': detection['timestamp'],
+                                    'confidence': detection['confidence'],
+                                    'frame_path': detection['frame_path']
+                                })
+                                print(f"✅ Speaker detected at {timestamp:.1f}s (confidence: {detection['confidence']:.2f})")
+
+                            processed_count += 1
+                            pbar.update(1)
+
+                            # Save checkpoint periodically
+                            if processed_count % checkpoint_interval == 0:
+                                checkpoint_data = {
+                                    'video_path': video_path,
+                                    'video_name': video_name,
+                                    'frames': all_frames,
+                                    'detections': detections,
+                                    'last_processed_index': last_processed_index + processed_count,
+                                    'video_source': video_source,
+                                    'speaker_image': speaker_image
+                                }
+                                self._save_checkpoint(checkpoint_data)
+
+                        except Exception as e:
+                            error_msg = str(e).lower()
+                            # Check for API quota/billing errors
+                            if any(keyword in error_msg for keyword in ['insufficient', 'quota', 'rate limit', 'billing', 'credit']):
+                                print(f"\n⏸️  API Error: {e}")
+                                print("💡 This appears to be an API quota/billing issue.")
+                                checkpoint_data = {
+                                    'video_path': video_path,
+                                    'video_name': video_name,
+                                    'frames': all_frames,
+                                    'detections': detections,
+                                    'last_processed_index': last_processed_index + processed_count,
+                                    'video_source': video_source,
+                                    'speaker_image': speaker_image
+                                }
+                                self._save_checkpoint(checkpoint_data)
+                                print(f"💾 Progress saved. Fix the issue and run again to continue.")
+                                raise
+
+        except KeyboardInterrupt:
+            print("\n⏸️  Analysis paused by user.")
+            checkpoint_data = {
+                'video_path': video_path,
+                'video_name': video_name,
+                'frames': all_frames,
+                'detections': detections,
+                'last_processed_index': last_processed_index + processed_count,
+                'video_source': video_source,
+                'speaker_image': speaker_image
+            }
+            self._save_checkpoint(checkpoint_data)
+            print(f"💾 Progress saved. Run again to continue.")
+            raise
+
+        return detections
 
     def get_cost_estimate(self, video_source: str) -> Dict:
         """
@@ -172,70 +296,21 @@ class SpeechExtractor:
                 last_processed_index = -1
 
             # Step 3: Analyze frames for speaker detection
-            print("🔍 Analyzing frames for speaker detection...")
+            print(f"🔍 Analyzing frames for speaker detection (using {self.max_workers} parallel workers)...")
 
             frames_to_process = frames[last_processed_index + 1:]
-            for i, (timestamp, frame_path) in enumerate(tqdm(frames_to_process, desc="Analyzing frames", initial=last_processed_index + 1, total=len(frames)), start=last_processed_index + 1):
-                try:
-                    is_match, confidence = self.vision_service.compare_faces(speaker_image, frame_path)
 
-                    if is_match and confidence >= self.confidence_threshold:
-                        detections.append({
-                            'timestamp': timestamp,
-                            'confidence': confidence,
-                            'frame_path': frame_path
-                        })
-                        print(f"✅ Speaker detected at {timestamp:.1f}s (confidence: {confidence:.2f})")
-
-                    # Save checkpoint every 10 frames
-                    if (i + 1) % 10 == 0:
-                        checkpoint_data = {
-                            'video_path': video_path,
-                            'video_name': video_name,
-                            'frames': frames,
-                            'detections': detections,
-                            'last_processed_index': i,
-                            'video_source': video_source,
-                            'speaker_image': speaker_image
-                        }
-                        self._save_checkpoint(checkpoint_data)
-
-                except KeyboardInterrupt:
-                    print("\n⏸️  Analysis paused by user.")
-                    checkpoint_data = {
-                        'video_path': video_path,
-                        'video_name': video_name,
-                        'frames': frames,
-                        'detections': detections,
-                        'last_processed_index': i - 1,
-                        'video_source': video_source,
-                        'speaker_image': speaker_image
-                    }
-                    self._save_checkpoint(checkpoint_data)
-                    print(f"💾 Progress saved. Run with --resume to continue from frame {i}/{len(frames)}")
-                    raise
-
-                except Exception as e:
-                    error_msg = str(e).lower()
-                    # Check for common API errors
-                    if any(keyword in error_msg for keyword in ['insufficient', 'quota', 'rate limit', 'billing', 'credit']):
-                        print(f"\n⏸️  API Error: {e}")
-                        print("💡 This appears to be an API quota/billing issue.")
-                        checkpoint_data = {
-                            'video_path': video_path,
-                            'video_name': video_name,
-                            'frames': frames,
-                            'detections': detections,
-                            'last_processed_index': i - 1,
-                            'video_source': video_source,
-                            'speaker_image': speaker_image
-                        }
-                        self._save_checkpoint(checkpoint_data)
-                        print(f"💾 Progress saved. Fix the issue and run with --resume to continue from frame {i}/{len(frames)}")
-                        raise
-                    else:
-                        print(f"⚠️  Error analyzing frame at {timestamp:.1f}s: {e}")
-                        continue
+            # Process frames in parallel
+            detections = self._analyze_frames_parallel(
+                frames_to_process,
+                speaker_image,
+                detections,
+                video_path,
+                video_name,
+                frames,
+                video_source,
+                last_processed_index
+            )
 
             print(f"✅ Found {len(detections)} positive detections")
 

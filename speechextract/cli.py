@@ -28,10 +28,13 @@ from .pricing import format_cost_estimate
               help='Custom checkpoint file path (default: .speechextract_checkpoint.pkl)')
 @click.option('--skip-cost-estimate', is_flag=True, default=False,
               help='Skip cost estimate and confirmation prompt')
+@click.option('--max-workers', type=int, default=5,
+              help='Maximum number of parallel API workers (default: 5)')
 @click.version_option(version='1.0.0')
 def main(video_source: str, speaker_image: str, provider: str, min_duration: int,
          confidence: float, output_dir: Optional[str], interval: float,
-         api_key: Optional[str], checkpoint_file: Optional[str], skip_cost_estimate: bool):
+         api_key: Optional[str], checkpoint_file: Optional[str], skip_cost_estimate: bool,
+         max_workers: int):
     """Extract video segments containing a specific speaker using AI vision models.
 
     VIDEO_SOURCE: YouTube URL or path to local MP4 file
@@ -76,6 +79,11 @@ def main(video_source: str, speaker_image: str, provider: str, min_duration: int
         # Create output directory if it doesn't exist
         output_dir.mkdir(parents=True, exist_ok=True)
 
+        # Validate max_workers
+        if max_workers < 1:
+            click.echo("Error: max-workers must be at least 1.", err=True)
+            sys.exit(1)
+
         # Initialize extractor with checkpoint support
         extractor = SpeechExtractor(
             provider=provider,
@@ -84,7 +92,8 @@ def main(video_source: str, speaker_image: str, provider: str, min_duration: int
             confidence_threshold=confidence,
             frame_interval=interval,
             output_dir=output_dir,
-            checkpoint_file=checkpoint_file
+            checkpoint_file=checkpoint_file,
+            max_workers=max_workers
         )
 
         # Show cost estimate and get confirmation (skip if resuming from checkpoint)

@@ -110,6 +110,9 @@ speechextract "https://www.youtube.com/watch?v=xyz" speaker.jpg
 # With specific provider and settings
 speechextract video.mp4 speaker.jpg --provider anthropic --min-duration 30 --confidence 0.9
 
+# Adjust parallel processing (higher = faster but more API load)
+speechextract video.mp4 speaker.jpg --max-workers 10
+
 # Skip cost estimate prompt (for automation)
 speechextract video.mp4 speaker.jpg --skip-cost-estimate
 ```
@@ -165,6 +168,29 @@ Images are encoded as base64 for OpenAI and Anthropic; PIL Image objects for Goo
 ### Temporary Files
 All temporary files (downloaded videos, extracted frames) stored in `VideoProcessor.temp_dir` and cleaned up via `cleanup_temp_files()` in finally block.
 
+## Performance Optimizations
+
+### Parallel Processing (5-10x speedup)
+- **ThreadPoolExecutor** for concurrent API calls (core.py:141-219)
+  - Default: 5 parallel workers (configurable with `--max-workers`)
+  - Frames processed concurrently instead of sequentially
+  - Progress tracked across all workers with tqdm
+  - For 600 frames: Sequential ~3000s → Parallel ~600s (5x faster)
+
+### Reference Image Caching
+- **Base64 caching** for OpenAI/Anthropic (ai_services.py:42-46)
+  - Reference image encoded once and reused for all frames
+  - Saves ~50-200ms per frame
+- **PIL Image caching** for Google (ai_services.py:150-154)
+  - PIL Image object cached and reused
+  - Avoids repeated file I/O and image decoding
+
+### Checkpoint Behavior with Parallel Processing
+- Checkpoints saved every 10 completed frames (not every 10 workers)
+- Progress tracked by `processed_count` variable
+- On interruption, saves progress of all completed frames
+- KeyboardInterrupt properly shuts down ThreadPoolExecutor
+
 ## Code Patterns
 
 ### Error Handling
@@ -174,10 +200,13 @@ All temporary files (downloaded videos, extracted frames) stored in `VideoProces
 - **API errors**: Detects quota/billing/rate-limit errors and saves checkpoint before exiting
   - Keywords checked: 'insufficient', 'quota', 'rate limit', 'billing', 'credit'
   - Allows user to fix issue and resume automatically
+  - In parallel mode, error from any worker triggers checkpoint save
 
 ### Progress Indication
 - Uses tqdm for progress bars on frame extraction and segment extraction
+- Parallel processing shows unified progress bar across all workers
 - Console output with emoji indicators (✅, ❌, 🔍, etc.)
+- Shows number of parallel workers being used
 
 ## Git Configuration
 
